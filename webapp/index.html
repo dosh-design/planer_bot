@@ -209,7 +209,9 @@ main{animation:in var(--base) var(--ease)}
 .sec .addto .ic{width:18px;height:18px}
 /* a progress line; not .bar, which is the header row (sharing the name squeezed the header to 6 px) */
 .progress{height:6px;border-radius:var(--r-full);background:var(--surface-2);overflow:hidden;margin:0 0 var(--s2)}
-.progress i{display:block;height:100%;background:var(--success);border-radius:inherit}
+.progress i{display:block;height:100%;background:var(--success);border-radius:inherit;transform-origin:left;
+  animation:fill calc(var(--base) * 2) var(--ease) both}
+@keyframes fill{from{transform:scaleX(0)}}
 .sec .ava .ic{width:14px;height:14px;stroke-width:2.2}
 /* «Мы против забытых дел»: one shared score, never a partner-vs-partner table */
 .score-card{display:flex;align-items:center;gap:var(--s3);width:100%;margin-top:var(--s3);padding:var(--s3) var(--s4);text-align:left;
@@ -300,9 +302,15 @@ main{animation:in var(--base) var(--ease)}
 .tick:hover i{border-color:var(--success)}
 .card.done{opacity:.6;box-shadow:none}
 .card.done .title{text-decoration:line-through;text-decoration-color:var(--text-3);color:var(--text-2)}
-.card.done .tick i{background:var(--success);border-color:var(--success);color:#fff;transform:scale(1.08)}
+.card.done .tick i{background:var(--success);border-color:var(--success);color:var(--on-brand);transform:scale(1.08);
+  animation:tickpop calc(var(--base) * 1.4) var(--ease)}
+/* The check draws itself after the circle fills: stroke props inherit into the <use> icon. */
+.card.done .tick .ic{stroke-dasharray:24;animation:draw var(--base) var(--ease) var(--fast) both}
+@keyframes tickpop{0%{transform:scale(.8)}55%{transform:scale(1.18)}100%{transform:scale(1.08)}}
+@keyframes draw{from{stroke-dashoffset:24}to{stroke-dashoffset:0}}
 .card.gone{opacity:0;transform:translateX(24px);max-height:0;margin:0;padding-top:0;padding-bottom:0;border-width:0;overflow:hidden}
 .card.fresh{animation:pop .6s var(--ease)}
+.score-card.bump .tile{animation:tickpop calc(var(--base) * 1.4) var(--ease)}
 @keyframes pop{0%{transform:scale(.97);background:var(--brand-soft)}100%{transform:none}}
 .warn{display:flex;gap:6px;align-items:flex-start;margin-top:6px;padding:6px var(--s2);border-radius:var(--r-s);
   background:var(--warning-soft);color:var(--text);font:500 13px/1.35 var(--font)}
@@ -901,9 +909,11 @@ function scoreCard(){
 }
 function updateScore(sc){
   if (!sc || !S) return;
+  const gained = S.score && sc.family > S.score.family;
   S.score = sc;
   const el = $("score");
   if (el) el.outerHTML = scoreCard();
+  if (gained && $("score")) $("score").classList.add("bump");  // the trophy hops when our side scores
 }
 const RESULT = {family:"Наша победа", chaos:"Победа забытых дел", draw:"Ничья"};
 // ---------- our chat ----------
