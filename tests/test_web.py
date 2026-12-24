@@ -131,3 +131,11 @@ async def test_state_tells_the_bots_today(client, couple, monkeypatch):
     monkeypatch.setattr(db, "local_now", lambda: dt.datetime(2026, 10, 23, 0, 30))
     state = await (await client.get("/api/state", headers={"X-Init-Data": init_data(1, "Маша")})).json()
     assert state["today"] == "2026-10-23"
+
+
+async def test_fonts_are_self_hosted(client):
+    """152-ФЗ: the page loads no fonts from Google; the files come from our own server."""
+    page = await (await client.get("/tg")).text()
+    assert "fonts.googleapis" not in page and "fonts.gstatic" not in page
+    r = await client.get("/fonts/nunito-cyrillic-700-normal.woff2")
+    assert r.status == 200 and len(await r.read()) > 1000
