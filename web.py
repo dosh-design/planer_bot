@@ -6,6 +6,7 @@ never from the request body. Adding goes through planner.add_text, the same path
 import base64
 import binascii
 import logging
+import time
 from pathlib import Path
 
 import aiohttp
@@ -477,11 +478,19 @@ async def page(_):
 
 
 async def health(_):
-    return web.Response(text="ok")
+    """503 when the reminder loop has been silent for 10 minutes: the page may open while the bot is stuck."""
+    stuck = planner.last_tick is not None and time.monotonic() - planner.last_tick > 600
+    return web.Response(text="reminders stopped" if stuck else "ok", status=503 if stuck else 200)
+
+
+async def _headers(_, response: web.StreamResponse) -> None:
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    response.headers["Referrer-Policy"] = "same-origin"
 
 
 def build_app(bot=None) -> web.Application:
     app = web.Application(middlewares=[auth], client_max_size=ics.MAX_BYTES + 64 * 1024)  # a calendar file is the only big body
+    app.on_response_prepare.append(_headers)
     if bot is not None:
         app[BOT] = bot
     app.router.add_get("/", page)

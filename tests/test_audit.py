@@ -374,7 +374,7 @@ async def test_bot_confirms_app_login(couple):
     code = db.login_start()
     m = message(1, "Маша", "/start login_" + code)
     await bot.start(m, SimpleNamespace(args="login_" + code), FakeBot())
-    assert "Вход выполнен" in m.answers[0][0] and db.login_collect(code)
+    assert "Это вы" in m.answers[0][0] and db.login_collect(code) is None  # the button decides, see test_safety.py
     m = message(1, "Маша", "/start login_old")
     await bot.start(m, SimpleNamespace(args="login_old"), FakeBot())
     assert "устарела" in m.answers[0][0]
