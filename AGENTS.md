@@ -35,7 +35,7 @@ pip install -r requirements.txt pytest pytest-aiohttp
 python -m pytest -q
 ```
 
-Изменили интерфейс — снимите скриншоты `/tg?demo` светлой и тёмной темы на 320px и положите в
+Изменили интерфейс — снимите скриншоты `/tg?demo` на 320px (тема одна) и положите в
 `screenshots/`. Перед первой оплатой или крупным релизом — скилл `pre-launch-audit` (`.claude/skills/pre-launch-audit/SKILL.md`; ThinkRail и Claude Code находят его сами).
 
 ## Нельзя без спроса

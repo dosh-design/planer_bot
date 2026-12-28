@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 1400" preserveAspectRatio="xMidYMax slice">
+  <!-- Dusk over a lit house. White text sits right on it: no colour behind text is lighter than 4.5:1 against white. -->
+  <defs>
+    <linearGradient id="sky" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#2B3157"/><stop offset=".3" stop-color="#433F6B"/><stop offset=".52" stop-color="#5B4771"/>
+      <stop offset=".66" stop-color="#704B69"/><stop offset="1" stop-color="#5A3E60"/>
+    </linearGradient>
+    <linearGradient id="far" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#574A73"/><stop offset="1" stop-color="#4A4270"/></linearGradient>
+    <linearGradient id="mid" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#463F6C"/><stop offset="1" stop-color="#302E56"/></linearGradient>
+    <linearGradient id="near" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#282749"/><stop offset="1" stop-color="#1B1A36"/></linearGradient>
+    <radialGradient id="lamp"><stop offset="0" stop-color="#FFB27A" stop-opacity=".28"/><stop offset="1" stop-color="#FFB27A" stop-opacity="0"/></radialGradient>
+  </defs>
+  <rect width="800" height="1400" fill="url(#sky)"/>
+  <g fill="#FFF" opacity=".55"><circle cx="150" cy="120" r="2"/><circle cx="290" cy="60" r="1.6"/><circle cx="420" cy="170" r="1.8"/><circle cx="560" cy="80" r="2"/><circle cx="650" cy="210" r="1.6"/><circle cx="220" cy="270" r="1.5"/><circle cx="500" cy="290" r="1.4"/></g>
+  <path d="M0 830 C90 760 150 750 240 790 S400 700 500 760 S690 720 800 780 V1400 H0Z" fill="url(#far)"/>
+  <path d="M0 920 C120 850 220 870 320 900 S540 840 640 880 S750 890 800 870 V1400 H0Z" fill="url(#mid)"/>
+  <circle cx="545" cy="985" r="150" fill="url(#lamp)"/>
+  <path d="M0 1040 C160 980 300 1010 430 1030 S680 1010 800 1050 V1400 H0Z" fill="url(#near)"/>
+  <g fill="#1B1A36"><path d="M476 968 545 916l69 52-8 10-10-7v62H494v-62l-10 7z"/><path d="M572 916h16v34l-16-12z"/></g>
+  <g fill="#FFC890"><rect x="510" y="976" width="24" height="24" rx="3"/><rect x="556" y="976" width="24" height="24" rx="3"/></g>
+  <g stroke="#1B1A36" stroke-width="2.5"><path d="M522 976v24M510 988h24M568 976v24M556 988h24"/></g>
+  <g fill="#201F40"><path d="M250 1022 l26-76 26 76zM290 1024 l20-58 20 58zM690 1026l24-70 24 70z"/></g>
+</svg>

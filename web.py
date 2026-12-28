@@ -51,7 +51,10 @@ async def auth(request: web.Request, handler):
         if not db.user(uid)["couple_id"]:
             db.couple_code(uid)
         request["uid"] = uid
-    return await handler(request)
+    try:
+        return await handler(request)
+    except OverflowError:  # an id longer than SQLite can hold, in the path or the body: there is no such record
+        return _err("Запись не найдена", 404)
 
 
 def _item(row, today, names: dict | None = None) -> dict:
@@ -473,6 +476,10 @@ async def privacy(_):
     return web.FileResponse(STATIC / "privacy.html", headers={"Cache-Control": "no-cache"})
 
 
+async def scene(_):
+    return web.FileResponse(STATIC / "scene.svg", headers={"Cache-Control": "max-age=86400"})
+
+
 async def page(_):
     return web.FileResponse(STATIC / "index.html", headers={"Cache-Control": "no-cache"})
 
@@ -498,7 +505,7 @@ def build_app(bot=None) -> web.Application:
     app.router.add_get("/app", page)  # the Android / iOS shell opens this
     app.router.add_get("/health", health)
     app.router.add_get("/privacy", privacy)
-    app.router.add_static("/fonts", STATIC / "fonts")  # self-hosted fonts: no user IPs to Google (152-ФЗ)
+    app.router.add_get("/scene.svg", scene)
     app.router.add_post("/auth/start", auth_start)
     app.router.add_get("/auth/poll", auth_poll)
     app.router.add_post("/auth/logout", auth_logout)

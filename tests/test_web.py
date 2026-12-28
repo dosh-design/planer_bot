@@ -1,3 +1,4 @@
+import re
 import hashlib
 import hmac
 import json
@@ -133,9 +134,10 @@ async def test_state_tells_the_bots_today(client, couple, monkeypatch):
     assert state["today"] == "2026-10-23"
 
 
-async def test_fonts_are_self_hosted(client):
-    """152-ФЗ: the page loads no fonts from Google; the files come from our own server."""
+async def test_page_loads_nothing_from_third_parties(client):
+    """152-ФЗ: a font or a picture from someone else's server hands it every visitor's IP. Only Telegram's own script stays."""
     page = await (await client.get("/tg")).text()
     assert "fonts.googleapis" not in page and "fonts.gstatic" not in page
-    r = await client.get("/fonts/nunito-cyrillic-700-normal.woff2")
-    assert r.status == 200 and len(await r.read()) > 1000
+    assert re.findall(r'(?:src|href)="(https?://[^"]+)"', page) == ["https://telegram.org/js/telegram-web-app.js"]
+    r = await client.get("/scene.svg")
+    assert r.status == 200 and r.content_type == "image/svg+xml"

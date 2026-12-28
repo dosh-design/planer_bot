@@ -7,7 +7,7 @@
     "cleartext": false,
     "errorPath": "offline.html"
   },
-  "backgroundColor": "#FFF8F0",
-  "android": { "backgroundColor": "#FFF8F0" },
-  "ios": { "backgroundColor": "#FFF8F0", "contentInset": "never" }
+  "backgroundColor": "#2B3157",
+  "android": { "backgroundColor": "#2B3157" },
+  "ios": { "backgroundColor": "#2B3157", "contentInset": "never" }
 }

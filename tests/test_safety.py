@@ -10,8 +10,9 @@ import pytest
 import bot
 import db
 import planner
+import web
 from test_bot import FakeBot, message
-from test_web import client  # noqa: F401
+from test_web import client, init_data  # noqa: F401
 
 
 def callback(uid, data):
@@ -133,3 +134,10 @@ async def test_health_tells_when_reminders_stopped(client, monkeypatch):  # noqa
     assert (await client.get("/health")).status == 503
     r = await client.get("/tg")
     assert r.headers["X-Content-Type-Options"] == "nosniff" and r.headers["Referrer-Policy"] == "same-origin"
+
+
+async def test_absurd_id_is_not_found_rather_than_a_crash(aiohttp_client, couple):
+    c = await aiohttp_client(web.build_app())
+    h = {"X-Init-Data": init_data(1, "Маша")}
+    assert (await c.post(f"/api/items/{10 ** 20}/done", headers=h)).status == 404
+    assert (await c.get(f"/api/chat?after={10 ** 20}", headers=h)).status == 404
