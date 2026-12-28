@@ -489,6 +489,7 @@ def build_app(bot=None) -> web.Application:
     app.router.add_get("/app", page)  # the Android / iOS shell opens this
     app.router.add_get("/health", health)
     app.router.add_get("/privacy", privacy)
+    app.router.add_static("/fonts", STATIC / "fonts")  # self-hosted fonts: no user IPs to Google (152-ФЗ)
     app.router.add_post("/auth/start", auth_start)
     app.router.add_get("/auth/poll", auth_poll)
     app.router.add_post("/auth/logout", auth_logout)
