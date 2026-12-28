@@ -6,6 +6,7 @@ never from the request body. Adding goes through planner.add_text, the same path
 import base64
 import binascii
 import logging
+import time
 from pathlib import Path
 
 import aiohttp
@@ -50,7 +51,10 @@ async def auth(request: web.Request, handler):
         if not db.user(uid)["couple_id"]:
             db.couple_code(uid)
         request["uid"] = uid
-    return await handler(request)
+    try:
+        return await handler(request)
+    except OverflowError:  # an id longer than SQLite can hold, in the path or the body: there is no such record
+        return _err("Запись не найдена", 404)
 
 
 def _item(row, today, names: dict | None = None) -> dict:
@@ -472,16 +476,28 @@ async def privacy(_):
     return web.FileResponse(STATIC / "privacy.html", headers={"Cache-Control": "no-cache"})
 
 
+async def scene(_):
+    return web.FileResponse(STATIC / "scene.svg", headers={"Cache-Control": "max-age=86400"})
+
+
 async def page(_):
     return web.FileResponse(STATIC / "index.html", headers={"Cache-Control": "no-cache"})
 
 
 async def health(_):
-    return web.Response(text="ok")
+    """503 when the reminder loop has been silent for 10 minutes: the page may open while the bot is stuck."""
+    stuck = planner.last_tick is not None and time.monotonic() - planner.last_tick > 600
+    return web.Response(text="reminders stopped" if stuck else "ok", status=503 if stuck else 200)
+
+
+async def _headers(_, response: web.StreamResponse) -> None:
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    response.headers["Referrer-Policy"] = "same-origin"
 
 
 def build_app(bot=None) -> web.Application:
     app = web.Application(middlewares=[auth], client_max_size=ics.MAX_BYTES + 64 * 1024)  # a calendar file is the only big body
+    app.on_response_prepare.append(_headers)
     if bot is not None:
         app[BOT] = bot
     app.router.add_get("/", page)
@@ -489,6 +505,7 @@ def build_app(bot=None) -> web.Application:
     app.router.add_get("/app", page)  # the Android / iOS shell opens this
     app.router.add_get("/health", health)
     app.router.add_get("/privacy", privacy)
+    app.router.add_get("/scene.svg", scene)
     app.router.add_post("/auth/start", auth_start)
     app.router.add_get("/auth/poll", auth_poll)
     app.router.add_post("/auth/logout", auth_logout)

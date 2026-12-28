@@ -1,3 +1,4 @@
+import re
 import hashlib
 import hmac
 import json
@@ -131,3 +132,12 @@ async def test_state_tells_the_bots_today(client, couple, monkeypatch):
     monkeypatch.setattr(db, "local_now", lambda: dt.datetime(2026, 10, 23, 0, 30))
     state = await (await client.get("/api/state", headers={"X-Init-Data": init_data(1, "Маша")})).json()
     assert state["today"] == "2026-10-23"
+
+
+async def test_page_loads_nothing_from_third_parties(client):
+    """152-ФЗ: a font or a picture from someone else's server hands it every visitor's IP. Only Telegram's own script stays."""
+    page = await (await client.get("/tg")).text()
+    assert "fonts.googleapis" not in page and "fonts.gstatic" not in page
+    assert re.findall(r'(?:src|href)="(https?://[^"]+)"', page) == ["https://telegram.org/js/telegram-web-app.js"]
+    r = await client.get("/scene.svg")
+    assert r.status == 200 and r.content_type == "image/svg+xml"
