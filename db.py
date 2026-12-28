@@ -13,6 +13,7 @@ import time
 import sqlite3 as _sqlite
 import sqlite3
 from contextlib import closing
+from pathlib import Path
 from zoneinfo import ZoneInfo
 
 from config import config
@@ -219,6 +220,34 @@ def init() -> None:
                   " FROM game_achievements a, (SELECT '1' AS n UNION SELECT '2' UNION SELECT '3') n WHERE a.code = 'streak'")
         # The game counts from the day it appeared: tasks overdue before that are not the chaos's points.
         c.execute("INSERT OR IGNORE INTO kv (key, value) VALUES ('game_start', ?)", (local_now().date().isoformat(),))
+
+
+BACKUP_DAYS = 14
+
+
+def backup(kind: str = "daily") -> Path | None:
+    """A copy of the base in /data/backups: "daily" once a day, "start" before the migrations of each launch.
+    Copies older than BACKUP_DAYS go away, whatever their kind: a deleted account must not live on in them.
+    shortcut: the same disk as the base, copy the folder elsewhere when losing the disk would hurt."""
+    base = config.data_dir / "family.sqlite3"
+    if not base.exists():
+        return None
+    folder, now = config.data_dir / "backups", local_now()
+    folder.mkdir(exist_ok=True)
+    made = folder / f"{kind}-{now:%Y-%m-%d}{now:-%H%M}.sqlite3" if kind == "start" else folder / f"{kind}-{now:%Y-%m-%d}.sqlite3"
+    if made.exists():
+        return None
+    part = made.with_suffix(".part")  # a half-written copy never looks like a real one
+    part.unlink(missing_ok=True)
+    with closing(_connect()) as src, closing(sqlite3.connect(part)) as dst:
+        src.backup(dst)
+    part.replace(made)
+    edge = f"{now - dt.timedelta(days=BACKUP_DAYS):%Y-%m-%d}"
+    starts = sorted(folder.glob("start-*.sqlite3"))
+    for f in folder.glob("*.sqlite3"):
+        if f.stem.split("-", 1)[1][:10] < edge or f in starts[:-5]:  # a crash loop must not fill the disk
+            f.unlink()
+    return made
 
 
 def _stamp() -> str:
@@ -1035,8 +1064,20 @@ def login_start() -> str:
     return code
 
 
+def login_pending(code: str) -> bool:
+    """The code is fresh and nobody has answered it yet."""
+    with closing(_connect()) as c:
+        return c.execute("SELECT 1 FROM logins WHERE code = ? AND user_id IS NULL AND created >= ?",
+                         (code, time.time() - LOGIN_TTL)).fetchone() is not None
+
+
+def login_cancel(code: str) -> None:
+    with closing(_connect()) as c:
+        c.execute("DELETE FROM logins WHERE code = ? AND user_id IS NULL", (code,))
+
+
 def login_confirm(code: str, uid: int) -> bool:
-    """The bot saw /start login_<code> from uid: a session is made, its token waits for the app."""
+    """uid pressed «Да, это я» in the bot: a session is made, its token waits for the app."""
     token = secrets.token_urlsafe(32)
     with closing(_connect()) as c:
         done = c.execute("UPDATE logins SET user_id = ?, token = ? WHERE code = ? AND user_id IS NULL AND created >= ?",
@@ -1055,11 +1096,15 @@ def login_collect(code: str) -> str | None:
         return row["token"] if row else None
 
 
+SESSION_DAYS = 90
+
+
 def session_user(token: str) -> int | None:
     if not token:
         return None
     with closing(_connect()) as c:
-        row = c.execute("SELECT user_id FROM sessions WHERE token_hash = ?", (_hash(token),)).fetchone()
+        row = c.execute("SELECT user_id FROM sessions WHERE token_hash = ? AND created >= ?",
+                        (_hash(token), f"{local_now() - dt.timedelta(days=SESSION_DAYS):%Y-%m-%d %H:%M}")).fetchone()
     return row["user_id"] if row else None
 
 

@@ -1,6 +1,7 @@
 """Entry point: Telegram bot (long polling), the reminder loop and the mini-app web server in one process."""
 import asyncio
 import logging
+import time
 
 from aiogram import Bot, Dispatcher
 from aiogram.client.default import DefaultBotProperties
@@ -9,7 +10,7 @@ from aiohttp import web
 
 import db
 import planner
-from bot import router, send
+from bot import Alerts, router, send
 from config import config
 from web import build_app
 
@@ -21,6 +22,11 @@ async def reminders(bot: Bot) -> None:
             await send(bot, planner.tick(db.local_now()))
         except Exception:
             logging.exception("reminder tick failed")
+        planner.last_tick = time.monotonic()
+        try:
+            await asyncio.to_thread(db.backup)
+        except Exception:
+            logging.exception("daily backup failed")
         await asyncio.sleep(60)
 
 
@@ -30,9 +36,15 @@ async def main() -> None:
         raise SystemExit("Не задан BOT_TOKEN")
     if not config.ai_enabled:
         logging.warning("YANDEX_API_KEY/YANDEX_FOLDER_ID не заданы: голос выключен, фразы разбираются простыми правилами")
+    try:
+        db.backup("start")  # a way back if this version's migrations go wrong
+    except Exception:
+        logging.exception("backup before start failed")
     db.init()
 
     bot = Bot(config.bot_token, default=DefaultBotProperties(parse_mode="HTML"))
+    if config.admin_ids:
+        logging.getLogger().addHandler(Alerts(bot, config.admin_ids))
     runner = web.AppRunner(build_app(bot))
     await runner.setup()
     await web.TCPSite(runner, "0.0.0.0", config.port).start()
