@@ -757,6 +757,9 @@ def nudges(today: dt.date) -> list[Out]:
     return out
 
 
+last_tick: float | None = None  # time.monotonic() of the last finished pass of the reminder loop, for /health
+
+
 def tick(now: dt.datetime) -> list[Out]:
     """Called every minute by the bot."""
     out = due(now)
@@ -766,5 +769,8 @@ def tick(now: dt.datetime) -> list[Out]:
         log.exception("recording the chaos points failed")
     if now.hour >= config.morning_hour and db.kv_get("morning") != now.date().isoformat():
         db.kv_set("morning", now.date().isoformat())
-        out += morning(now.date())
+        try:  # the reminders above are already marked as sent: a broken digest must not take them along
+            out += morning(now.date())
+        except Exception:
+            log.exception("morning digest failed")
     return out

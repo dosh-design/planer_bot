@@ -1,6 +1,7 @@
 """Telegram chat: invite the partner, add items by text, voice or a forwarded message, lists, reminders."""
 import asyncio
 import logging
+import time
 
 from aiogram import Bot, F, Router
 from aiogram.exceptions import TelegramNetworkError, TelegramRetryAfter, TelegramServerError
@@ -26,6 +27,7 @@ from config import config
 from planner import Out, esc
 
 router = Router()
+router.message.filter(F.chat.type == "private")  # in a group every remark would become a task and /list would show it to all
 log = logging.getLogger(__name__)
 
 BTN_TASKS, BTN_BUY, BTN_BUSY, BTN_INVITE = "📋 Дела", "🛒 Покупки", "🚫 Занятые дни", "💌 Позвать пару"
@@ -85,6 +87,37 @@ async def send(bot: Bot, outs: list[Out]) -> None:
                 break
 
 
+class Alerts(logging.Handler):
+    """Tells the owner (ADMIN_IDS) in Telegram that something broke: where and what kind, never the message itself,
+    which may hold somebody's task. The same place is reported once an hour."""
+
+    def __init__(self, bot: Bot, admins) -> None:
+        super().__init__(logging.ERROR)
+        self.bot, self.admins, self.seen, self.loop = bot, admins, {}, asyncio.get_running_loop()
+        self.jobs: set = set()
+
+    def emit(self, record: logging.LogRecord) -> None:
+        what = record.exc_info[0].__name__ if record.exc_info and record.exc_info[0] else record.levelname
+        key = (record.name, record.lineno, what)
+        if time.monotonic() - self.seen.get(key, -3600) < 3600:
+            return
+        self.seen[key] = time.monotonic()
+        text = f"⚠️ Сбой в планере: {what}, {record.name} ({record.module}:{record.lineno}). Подробности в логах."
+        self.loop.call_soon_threadsafe(self._start, text)  # phrases are parsed in a thread, so errors come from there too
+
+    def _start(self, text: str) -> None:
+        job = self.loop.create_task(self._tell(text))
+        self.jobs.add(job)
+        job.add_done_callback(self.jobs.discard)
+
+    async def _tell(self, text: str) -> None:
+        for uid in self.admins:
+            try:
+                await self.bot.send_message(uid, esc(text))
+            except Exception:  # no logging as an error here: it would come straight back
+                log.warning("could not alert an admin")
+
+
 async def bot_username(bot: Bot) -> str:
     if "username" not in _me:
         _me["username"] = (await bot.get_me()).username
@@ -115,16 +148,22 @@ def display_name(msg: Message) -> str:
     return (msg.from_user.first_name or msg.from_user.username or "Я").strip()
 
 
+LOGIN_OLD = "Эта ссылка для входа устарела. Нажмите «Войти через Telegram» в приложении ещё раз."
+
+
 @router.message(CommandStart())
 async def start(msg: Message, command: CommandObject, bot: Bot) -> None:
     uid = msg.from_user.id
     db.save_user(uid, display_name(msg))
     code = (command.args or "").strip()
     if code.startswith("login_"):  # the phone app asked to sign in with this Telegram account
-        if db.login_confirm(code[6:], uid):
-            await msg.answer("✅ Вход выполнен. Вернитесь в приложение «Договорились», оно откроется само.", reply_markup=menu())
+        if db.login_pending(code[6:]):
+            # Asked, never assumed: the link could have been sent by someone who wants into this account.
+            await msg.answer("🔐 Кто-то входит в приложение «Договорились» под вашим именем. Это вы?\n"
+                             "Если ссылку вам прислали, нажмите «Нет»: иначе ваши дела увидит тот, кто её прислал.",
+                             reply_markup=kb([[("Да, это я", f"login:yes:{code[6:]}")], [("Нет, не я", f"login:no:{code[6:]}")]]))
         else:
-            await msg.answer("Эта ссылка для входа устарела. Нажмите «Войти через Telegram» в приложении ещё раз.", reply_markup=menu())
+            await msg.answer(LOGIN_OLD, reply_markup=menu())
         return
     if code:
         result = db.join(uid, code)
@@ -148,6 +187,21 @@ async def start(msg: Message, command: CommandObject, bot: Bot) -> None:
         f"{await invite_link(bot, uid)}\n{INVITE_RULES}")
     await msg.answer(f"Привет! Я «{esc(config.brand)}», планер для пары. {esc(config.slogan)}\n\nПомогаю делить домашние дела, покупки и планы, чтобы ничего не терялось и никто не тянул всё на себе.\n\n"
                      f"{pair}\n\n{HELP}", reply_markup=menu(), disable_web_page_preview=True)
+
+
+@router.callback_query(F.data.startswith("login:"))
+async def cb_login(cb: CallbackQuery) -> None:
+    _, yes, code = cb.data.split(":", 2)
+    if yes == "yes":
+        db.save_user(cb.from_user.id, (cb.from_user.first_name or cb.from_user.username or "Я").strip())
+        text = ("✅ Вход выполнен. Вернитесь в приложение «Договорились», оно откроется само."
+                if db.login_confirm(code, cb.from_user.id) else LOGIN_OLD)
+    else:
+        db.login_cancel(code)
+        text = "Не пустил. Ваши дела остались при вас."
+    await cb.answer()
+    if cb.message:
+        await cb.message.edit_text(text)
 
 
 @router.message(Command("projects"))
@@ -264,8 +318,9 @@ async def busy(msg: Message) -> None:
 @router.message(Command("privacy"))
 async def privacy(msg: Message) -> None:
     await msg.answer(
-        "Храню только твоё имя из Telegram и записи вашей пары. Их видите только вы двое.\n"
+        "Храню твоё имя из Telegram, записи вашей пары, ваш чат и фото, если ты его поставил(а). Их видите только вы двое.\n"
         "Голосовые не сохраняю: распознаю через Yandex SpeechKit и сразу забываю, остаётся только текст дела.\n"
+        "Чтобы понять фразу, могу отправить её и ваши имена в YandexGPT.\n"
         "Удалить себя и свои данные: /delete"
     )
 

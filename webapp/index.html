@@ -713,7 +713,7 @@ function showLogin(){
   $("pair").innerHTML = ""; $("summary").innerHTML = ""; $("invite").innerHTML = "";
   $("tabs").hidden = true; $("composer").hidden = true;
   $("list").innerHTML = stateHtml("i-lock", "Вход через Telegram",
-    "Нажмите кнопку: откроется наш бот, в нём нажмите «Запустить» и возвращайтесь. Все ваши дела, покупки и пара уже будут здесь.",
+    "Нажмите кнопку: откроется наш бот, в нём нажмите «Запустить», потом «Да, это я» и возвращайтесь. Все ваши дела, покупки и пара уже будут здесь.",
     `<button class="btn" data-login="1">Войти через Telegram</button>`);
 }
 async function startLogin(){
@@ -723,7 +723,7 @@ async function startLogin(){
   // the app's web view hands t.me to the system, which opens Telegram itself
   if (!window.open(r.link, "_blank")) location.href = r.link;
   $("list").innerHTML = stateHtml("i-clock", "Ждём подтверждения в Telegram",
-    "Нажмите «Запустить» в чате с ботом и вернитесь сюда.", `<button class="btn ghost" data-login="1">Открыть Telegram ещё раз</button>`);
+    "Нажмите «Запустить» в чате с ботом, потом «Да, это я», и вернитесь сюда.", `<button class="btn ghost" data-login="1">Открыть Telegram ещё раз</button>`);
   const until = Date.now() + r.ttl * 1000;
   clearInterval(loginTimer);
   loginTimer = setInterval(async () => {
