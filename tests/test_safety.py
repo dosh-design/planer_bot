@@ -58,14 +58,16 @@ async def test_login_yes_signs_in_and_no_burns_the_code(couple):
     assert "устарела" in cb.said[-1] and db.login_collect(code) is None
 
 
-def test_app_session_ends_after_90_days(couple, monkeypatch):
+def test_app_session_ends_after_90_days_without_a_visit(couple, monkeypatch):
     code = db.login_start()
     db.login_confirm(code, 1)
     token = db.login_collect(code)
     now = db.local_now()
     monkeypatch.setattr(db, "local_now", lambda: now + dt.timedelta(days=89))
     assert db.session_user(token) == 1
-    monkeypatch.setattr(db, "local_now", lambda: now + dt.timedelta(days=91))
+    monkeypatch.setattr(db, "local_now", lambda: now + dt.timedelta(days=178))
+    assert db.session_user(token) == 1  # the visit on day 89 started the count again
+    monkeypatch.setattr(db, "local_now", lambda: now + dt.timedelta(days=178 + 91))
     assert db.session_user(token) is None
 
 

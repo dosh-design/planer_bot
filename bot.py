@@ -23,6 +23,7 @@ import parser
 import planner
 import push
 import stt
+from accounts import is_telegram
 from config import config
 from planner import Out, esc
 
@@ -70,8 +71,11 @@ RETRY_PAUSE = 1.0
 async def send(bot: Bot, outs: list[Out]) -> None:
     """Deliver messages one by one. A reminder is marked as sent before it gets here, so a hiccup on
     Telegram's side (flood limit, network, 5xx) gets one more try instead of silently losing it."""
+    # Phones first and all at once: a slow or blocked Telegram must not hold anybody's reminder.
+    await asyncio.gather(*(push.notify(o.chat_id, o.text) for o in outs))
     for o in outs:
-        await push.notify(o.chat_id, o.text)  # the same line on the phone apps, when the person has one
+        if not is_telegram(o.chat_id):  # signed up in the app: there is no such chat
+            continue
         for attempt in (1, 2):
             try:
                 await bot.send_message(o.chat_id, o.text, reply_markup=kb(o.buttons))
@@ -119,8 +123,16 @@ class Alerts(logging.Handler):
 
 
 async def bot_username(bot: Bot) -> str:
+    """Telegram is asked once. While it does not answer, the name from the settings does, and the app keeps working."""
     if "username" not in _me:
-        _me["username"] = (await bot.get_me()).username
+        if time.monotonic() < _me.get("retry", 0):
+            return config.bot_username
+        try:
+            _me["username"] = (await asyncio.wait_for(bot.get_me(), 3)).username
+        except Exception as e:
+            log.warning("get_me failed: %s", type(e).__name__)
+            _me["retry"] = time.monotonic() + 300
+            return config.bot_username
     return _me["username"]
 
 
@@ -129,9 +141,7 @@ async def invite_link(bot: Bot, uid: int, fresh: bool = False) -> str:
     code = db.invite_code(uid, fresh)
     if not code:
         return ""
-    if "username" not in _me:
-        _me["username"] = (await bot.get_me()).username
-    return f"https://t.me/{_me['username']}?start={code}"
+    return f"https://t.me/{await bot_username(bot)}?start={code}"
 
 
 INVITE_RULES = "Ссылка одноразовая и работает 48 часов. Не публикуй её: по ней можно попасть в ваш планер."

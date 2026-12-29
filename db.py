@@ -170,6 +170,22 @@ def init() -> None:
                 platform TEXT NOT NULL,
                 created TEXT NOT NULL
             );
+            -- The app's own sign-in (accounts.py): one login per person, scrypt hashes only. A person without a row signs in
+            -- through Telegram as before. Both tables are new, so older code simply does not look at them.
+            CREATE TABLE IF NOT EXISTS accounts (
+                user_id INTEGER PRIMARY KEY,
+                login TEXT NOT NULL UNIQUE,
+                password TEXT NOT NULL,
+                recovery TEXT NOT NULL,
+                created TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS web_push (
+                endpoint TEXT PRIMARY KEY,      -- one browser's or home-screen app's push address
+                user_id INTEGER NOT NULL,
+                p256dh TEXT NOT NULL,
+                auth TEXT NOT NULL,
+                created TEXT NOT NULL
+            );
             CREATE TABLE IF NOT EXISTS sessions (
                 token_hash TEXT PRIMARY KEY,
                 user_id INTEGER NOT NULL,
@@ -388,6 +404,8 @@ def delete_user(uid: int) -> None:
         c.execute("DELETE FROM messages WHERE author_id = ?", (uid,))
         c.execute("DELETE FROM sessions WHERE user_id = ?", (uid,))  # the phone apps are signed out too
         c.execute("DELETE FROM push_tokens WHERE user_id = ?", (uid,))
+        c.execute("DELETE FROM accounts WHERE user_id = ?", (uid,))
+        c.execute("DELETE FROM web_push WHERE user_id = ?", (uid,))
         c.execute("DELETE FROM logins WHERE user_id = ?", (uid,))  # what the person wrote in the chat is theirs
         c.execute("DELETE FROM kv WHERE key = ?", (f"chatread:{uid}",))
         # The phrase waiting for «это что?» is the person's text; counters and hints go too.
@@ -1099,18 +1117,113 @@ def login_collect(code: str) -> str | None:
 SESSION_DAYS = 90
 
 
+def session_start(uid: int) -> str:
+    token = secrets.token_urlsafe(32)
+    with closing(_connect()) as c:
+        c.execute("INSERT INTO sessions (token_hash, user_id, created) VALUES (?, ?, ?)", (_hash(token), uid, _stamp()))
+    return token
+
+
 def session_user(token: str) -> int | None:
+    """Whose session it is. It ends after SESSION_DAYS without use: a day with a visit starts the count again."""
     if not token:
         return None
     with closing(_connect()) as c:
-        row = c.execute("SELECT user_id FROM sessions WHERE token_hash = ? AND created >= ?",
+        row = c.execute("SELECT user_id, created FROM sessions WHERE token_hash = ? AND created >= ?",
                         (_hash(token), f"{local_now() - dt.timedelta(days=SESSION_DAYS):%Y-%m-%d %H:%M}")).fetchone()
+        if row and row["created"][:10] < f"{local_now():%Y-%m-%d}":
+            c.execute("UPDATE sessions SET created = ? WHERE token_hash = ?", (_stamp(), _hash(token)))
     return row["user_id"] if row else None
 
 
 def session_end(token: str) -> None:
     with closing(_connect()) as c:
         c.execute("DELETE FROM sessions WHERE token_hash = ?", (_hash(token),))
+
+
+# ---------- the app's own accounts (accounts.py) ----------
+
+def account(login: str) -> sqlite3.Row | None:
+    with closing(_connect()) as c:
+        return c.execute("SELECT * FROM accounts WHERE login = ?", (login,)).fetchone()
+
+
+def account_of(uid: int) -> sqlite3.Row | None:
+    with closing(_connect()) as c:
+        return c.execute("SELECT * FROM accounts WHERE user_id = ?", (uid,)).fetchone()
+
+
+def create_account_user(name: str, login: str, password: str, recovery: str) -> int | None:
+    """A person who signed up in the app. The id is random and negative: never a Telegram id, never reused after
+    a deletion, and exact in JavaScript. None when the login is taken."""
+    uid = -secrets.randbelow(2 ** 52) - 1
+    with closing(_connect()) as c:
+        c.execute("BEGIN IMMEDIATE")
+        try:
+            c.execute("INSERT INTO users (id, name, created) VALUES (?, ?, ?)", (uid, name[:40], _stamp()))
+            c.execute("INSERT INTO accounts (user_id, login, password, recovery, created) VALUES (?, ?, ?, ?, ?)",
+                      (uid, login, password, recovery, _stamp()))
+            c.execute("COMMIT")
+        except sqlite3.IntegrityError:
+            c.execute("ROLLBACK")
+            return None
+    return uid
+
+
+def replace_account(uid: int, login: str, password: str, recovery: str, keep: str = "", old_recovery: str = "") -> bool:
+    """Set a person's login and password. Changing an existing one signs out every session but `keep`.
+    old_recovery: only if that recovery code is still the current one. False when the login is taken or the code is spent."""
+    with closing(_connect()) as c:
+        c.execute("BEGIN IMMEDIATE")
+        try:
+            had = c.execute("SELECT recovery FROM accounts WHERE user_id = ?", (uid,)).fetchone()
+            if old_recovery and (not had or had["recovery"] != old_recovery):
+                c.execute("ROLLBACK")
+                return False
+            c.execute("INSERT INTO accounts (user_id, login, password, recovery, created) VALUES (?, ?, ?, ?, ?)"
+                      " ON CONFLICT(user_id) DO UPDATE SET login = excluded.login, password = excluded.password,"
+                      " recovery = excluded.recovery", (uid, login, password, recovery, _stamp()))
+            if had:
+                c.execute("DELETE FROM sessions WHERE user_id = ? AND token_hash != ?", (uid, _hash(keep)))
+            c.execute("COMMIT")
+        except sqlite3.IntegrityError:
+            c.execute("ROLLBACK")
+            return False
+    return True
+
+
+def invite_from(code: str) -> str | None:
+    """Who sent this invite, while it still works."""
+    with closing(_connect()) as c:
+        row = c.execute("SELECT couple_id FROM invites WHERE code = ? AND used_by IS NULL AND revoked = 0 AND expires > ?",
+                        (code, _stamp())).fetchone()
+        who = row and c.execute("SELECT name FROM users WHERE couple_id = ? ORDER BY created, id", (row["couple_id"],)).fetchone()
+    return who["name"] if who else None
+
+
+# ---------- browsers and home-screen apps that asked for notifications ----------
+
+WEB_PUSH_MAX = 10  # devices per person; the oldest goes
+
+
+def web_push_register(uid: int, endpoint: str, p256dh: str, auth: str) -> None:
+    """A browser belongs to whoever signed in on it last."""
+    with closing(_connect()) as c:
+        c.execute("INSERT INTO web_push (endpoint, user_id, p256dh, auth, created) VALUES (?, ?, ?, ?, ?)"
+                  " ON CONFLICT(endpoint) DO UPDATE SET user_id = excluded.user_id, p256dh = excluded.p256dh,"
+                  " auth = excluded.auth", (endpoint, uid, p256dh, auth, _stamp()))
+        c.execute("DELETE FROM web_push WHERE user_id = ? AND endpoint NOT IN"
+                  " (SELECT endpoint FROM web_push WHERE user_id = ? ORDER BY rowid DESC LIMIT ?)", (uid, uid, WEB_PUSH_MAX))
+
+
+def web_push_list(uid: int) -> list[sqlite3.Row]:
+    with closing(_connect()) as c:
+        return c.execute("SELECT * FROM web_push WHERE user_id = ?", (uid,)).fetchall()
+
+
+def web_push_forget(endpoint: str) -> None:
+    with closing(_connect()) as c:
+        c.execute("DELETE FROM web_push WHERE endpoint = ?", (endpoint,))
 
 
 # ---------- push tokens of the phone apps ----------

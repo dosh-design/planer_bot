@@ -1,8 +1,9 @@
 """Telegram mini-app: the planner page (webapp/index.html) and the JSON API it calls.
 
-Every API call carries Telegram's signed launch data in the X-Init-Data header; the user id comes from there,
-never from the request body. Adding goes through planner.add_text, the same path as the chat.
+Every API call carries Telegram's signed launch data in the X-Init-Data header, or the app's own session (accounts.py);
+the user id comes from there, never from the request body. Adding goes through planner.add_text, the same path as the chat.
 """
+import asyncio
 import base64
 import binascii
 import logging
@@ -13,6 +14,7 @@ import aiohttp
 from aiohttp import web
 from yarl import URL
 
+import accounts
 import bot as chat
 import db
 import game
@@ -33,18 +35,32 @@ def _err(text: str, status: int = 400) -> web.Response:
     return web.json_response({"error": text}, status=status)
 
 
+_jobs: set = set()
+
+
+async def tell(request: web.Request, outs: list) -> None:
+    """Messages to the partner. The app waits two seconds at most: with Telegram slow or blocked the sending goes on
+    in the background and the person's own tap is not held up."""
+    if outs and request.app.get(BOT):
+        job = asyncio.create_task(chat.send(request.app[BOT], outs))
+        _jobs.add(job)
+        job.add_done_callback(_jobs.discard)
+        await asyncio.wait({job}, timeout=2)
+
+
 @web.middleware
 async def auth(request: web.Request, handler):
     if request.path.startswith("/api/"):
         # Telegram: the header carries Telegram.WebApp.initData as is (a query string); verify() decodes it once.
-        # The phone app: «Authorization: Bearer <token>» from the sign-in through the bot (/auth/*).
+        # The app: «Authorization: Bearer <token>» from the sign-in with a login or through the bot (/auth/*).
         user = webapp_auth.verify(request.headers.get("X-Init-Data", ""), config.bot_token)
         bearer = request.headers.get("Authorization", "")
         sid = db.session_user(bearer[7:].strip()) if not user and bearer.startswith("Bearer ") else None
         if sid and db.user(sid):
             user = {"id": sid}
+            request["session"] = bearer[7:].strip()
         if not user:
-            return _err("Откройте планер из Telegram-бота.", 401)
+            return _err("Войдите в планер ещё раз.", 401)
         uid = int(user["id"])
         if not db.user(uid):
             db.save_user(uid, (user.get("first_name") or user.get("username") or "Я").strip())
@@ -85,12 +101,17 @@ async def state(request: web.Request) -> web.Response:
     invite = ""
     if not p and request.app.get(BOT):
         invite = await chat.invite_link(request.app[BOT], uid) or ""
+    account = db.account_of(uid)
     return web.json_response({
         "brand": config.brand,
         "today": today.isoformat(),  # the bot's calendar day (TZ from config), not the phone's
         "me": {"id": uid, "name": u["name"], "avatar": u["avatar"]},
         "partner": {"id": p["id"], "name": p["name"], "avatar": p["avatar"]} if p else None,
-        "invite": invite,
+        "invite": invite,  # through the bot; the app makes its own link from invite_code
+        "invite_code": "" if p else db.invite_code(uid) or "",
+        "login": account["login"] if account else None,
+        "telegram": accounts.is_telegram(uid),
+        "vapid": push.web_key(),
         "chat_unread": db.chat_unread(u["couple_id"], uid),
         "push": push.enabled(),
         "items": [_item(r, today, names) for r in db.items(u["couple_id"])],
@@ -118,8 +139,7 @@ async def add(request: web.Request) -> web.Response:
     rows, notes = await planner.add_text_async(request["uid"], text)
     if not rows:
         return _err("Не понял, что записать. Скажите проще: что сделать и когда.")
-    if request.app.get(BOT):
-        await chat.send(request.app[BOT], notes)
+    await tell(request, notes)
     today = db.local_now().date()
     names = {pr["id"]: pr["name"] for pr in db.projects(rows[0]["couple_id"])}
     # existing: a purchase that was already on the list, so the app says «уже в списке», not «записал»
@@ -140,8 +160,7 @@ async def done(request: web.Request) -> web.Response:
     d = planner.complete(request["uid"], _id(request))
     if not d.ok:
         return _err("Запись не найдена", 404)
-    if request.app.get(BOT):
-        await chat.send(request.app[BOT], d.notes)
+    await tell(request, d.notes)
     # scored and toast come from the server's own count: a second tap or a retried request gets scored=false
     return web.json_response({"ok": True, "scored": d.scored, "toast": d.toast,
                               "score": game.current(db.user(request["uid"])["couple_id"], db.local_now().date())})
@@ -222,8 +241,8 @@ async def chat_post(request: web.Request) -> web.Response:
     row = db.add_message(u["couple_id"], uid, text.strip())
     db.chat_seen(uid, row["id"])
     p = db.partner(uid)
-    if p and request.app.get(BOT):  # the partner hears it in Telegram right away, as a short line
-        await chat.send(request.app[BOT], [planner.Out(p["id"], f"💬 {planner.esc(u['name'])}: {planner.esc(row['text'])}")])
+    if p:  # the partner hears it right away, as a short line
+        await tell(request, [planner.Out(p["id"], f"💬 {planner.esc(u['name'])}: {planner.esc(row['text'])}")])
     return web.json_response({"message": _msg(row)})
 
 
@@ -282,9 +301,8 @@ async def who(request: web.Request) -> web.Response:
         value = None
     if value not in ("me", "partner", "both") or not planner.reassign(request["uid"], _id(request), value):
         return _err("Не получилось переназначить")
-    if request.app.get(BOT):
-        row = db.item(_id(request), db.user(request["uid"])["couple_id"])
-        await chat.send(request.app[BOT], planner.assigned_notes(request["uid"], row))
+    row = db.item(_id(request), db.user(request["uid"])["couple_id"])
+    await tell(request, planner.assigned_notes(request["uid"], row))
     return web.json_response({"ok": True})
 
 
@@ -348,8 +366,7 @@ async def project_add(request: web.Request) -> web.Response:
                                                 section)
     if error:
         return _err(error, 404 if error == "Проект не найден" else 400)
-    if request.app.get(BOT):
-        await chat.send(request.app[BOT], notes)
+    await tell(request, notes)
     return web.json_response({"project": _project_json(request, _id(request))})
 
 
@@ -424,8 +441,8 @@ async def import_calendar(request: web.Request) -> web.Response:
     events = ics.parse(text, today, config.timezone)
     added = db.import_events(u["couple_id"], uid, events)
     p = db.partner(uid)
-    if added and p and request.app.get(BOT):
-        await chat.send(request.app[BOT], [planner.Out(p["id"], f"📅 {planner.esc(u['name'])} перенёс(ла) в планер календарь: "
+    if added and p:
+        await tell(request, [planner.Out(p["id"], f"📅 {planner.esc(u['name'])} перенёс(ла) в планер календарь: "
                                                                f"{jokes.plural(len(added), 'план', 'плана', 'планов')}.")])
     return web.json_response({"found": len(events), "added": len(added)})
 
@@ -436,6 +453,96 @@ async def auth_start(request: web.Request) -> web.Response:
     bot = request.app.get(BOT)
     name = await chat.bot_username(bot) if bot else config.bot_username
     return web.json_response({"code": code, "link": f"https://t.me/{name}?start=login_{code}", "ttl": db.LOGIN_TTL})
+
+
+def _signed(result: dict | str | None, error: str) -> web.Response:
+    if error:
+        return _err(error, 429 if error == accounts.SLOW_DOWN else 400)
+    return web.json_response({"token": result} if isinstance(result, str) else result)
+
+
+async def auth_signup(request: web.Request) -> web.Response:
+    """{"name", "login", "password", "invite"?}. A dead invite does not stop the sign-up: the person gets their own
+    planner and reads why the link did not work."""
+    body = await _body(request) or {}
+    made, error = await accounts.sign_up(body.get("name"), body.get("login"), body.get("password"))
+    if made:
+        uid, code = made.pop("uid"), body.get("invite")
+        if isinstance(code, str) and code:
+            made["join_error"] = await _join(request, uid, code)
+    return _signed(made, error)
+
+
+async def auth_signin(request: web.Request) -> web.Response:
+    body = await _body(request) or {}
+    return _signed(*await accounts.sign_in(body.get("login"), body.get("password")))
+
+
+async def auth_reset(request: web.Request) -> web.Response:
+    body = await _body(request) or {}
+    return _signed(*await accounts.reset(body.get("login"), body.get("code"), body.get("password")))
+
+
+async def auth_invite(request: web.Request) -> web.Response:
+    """Who is inviting: shown to the person who opened the link, before they sign up."""
+    return web.json_response({"from": db.invite_from(request.query.get("code", ""))})
+
+
+JOIN_FAIL = {
+    "self": "Вы уже в этой паре.",
+    "taken": "Вы уже в паре с другим человеком, поэтому по этой ссылке не переключаю.",
+    "full": "В этой паре уже двое.",
+    "used": "Эта ссылка уже использована. Попросите новую.",
+    "expired": "Ссылка устарела: приглашения живут 48 часов. Попросите новую.",
+    "revoked": "Эту ссылку уже заменили новой. Попросите свежую.",
+    "unknown": "Ссылка не подошла. Попросите новую.",
+}
+
+
+async def _join(request: web.Request, uid: int, code: str) -> str:
+    """"" when the person is in the couple now, else why not."""
+    result = db.join(uid, code)
+    if result != "ok":
+        return JOIN_FAIL[result]
+    await tell(request, [planner.Out(db.partner(uid)["id"], f"🎉 {planner.esc(db.user(uid)['name'])} теперь в вашем планере. "
+                                                            "Отговорки кончились.")])
+    return ""
+
+
+async def join(request: web.Request) -> web.Response:
+    body = await _body(request) or {}
+    error = await _join(request, request["uid"], str(body.get("code") or ""))
+    return _err(error) if error else web.json_response({"ok": True})
+
+
+async def account_login(request: web.Request) -> web.Response:
+    """Add a login and a password to the caller's own account, or change them: {"login", "password", "current"?}."""
+    body = await _body(request) or {}
+    session = request.get("session", "")
+    return _signed(*await accounts.set_login(request["uid"], body.get("login"), body.get("password"), body.get("current"),
+                                             trusted=not session, keep=session))
+
+
+async def web_push(request: web.Request) -> web.Response:
+    """A browser's subscription: {"endpoint", "p256dh", "auth", "hello"?}. hello: send a first notification right
+    away, so the person sees that it works."""
+    body = await _body(request) or {}
+    sub = body.get("endpoint"), body.get("p256dh"), body.get("auth")
+    if not push.subscription_ok(*sub):
+        return _err("Этот браузер не умеет получать наши уведомления.")
+    db.web_push_register(request["uid"], *sub)
+    if body.get("hello") is True:
+        await push.notify(request["uid"], "Напоминания включены. Теперь забыть не получится.")
+        if sub[0] not in [s["endpoint"] for s in db.web_push_list(request["uid"])]:
+            return _err("Телефон не принял уведомление. Попробуйте ещё раз.", 502)
+    return web.json_response({"ok": True})
+
+
+async def web_push_off(request: web.Request) -> web.Response:
+    endpoint = (await _body(request) or {}).get("endpoint")
+    if endpoint in [s["endpoint"] for s in db.web_push_list(request["uid"])]:  # one's own only
+        db.web_push_forget(endpoint)
+    return web.json_response({"ok": True})
 
 
 async def auth_poll(request: web.Request) -> web.Response:
@@ -466,6 +573,8 @@ async def auth_logout(request: web.Request) -> web.Response:
     body = await _body(request) or {}
     if isinstance(body.get("push"), str):  # this phone stops getting the account's notifications
         db.push_forget(body["push"])
+    if isinstance(body.get("web_push"), str):
+        db.web_push_forget(body["web_push"])
     bearer = request.headers.get("Authorization", "")
     if bearer.startswith("Bearer "):
         db.session_end(bearer[7:].strip())
@@ -478,6 +587,21 @@ async def privacy(_):
 
 async def page(_):
     return web.FileResponse(STATIC / "index.html", headers={"Cache-Control": "no-cache"})
+
+
+FILES = {  # the app on the home screen: path -> (file, type, cache)
+    "/account.js": ("account.js", "text/javascript", "no-cache"),
+    "/sw.js": ("sw.js", "text/javascript", "no-cache"),
+    "/manifest.webmanifest": ("manifest.webmanifest", "application/manifest+json", "no-cache"),
+    "/icon-180.png": ("icon-180.png", "image/png", "max-age=86400"),
+    "/icon-192.png": ("icon-192.png", "image/png", "max-age=86400"),
+    "/icon-512.png": ("icon-512.png", "image/png", "max-age=86400"),
+}
+
+
+async def static_file(request: web.Request) -> web.FileResponse:
+    name, kind, cache = FILES[request.path]
+    return web.FileResponse(STATIC / name, headers={"Cache-Control": cache, "Content-Type": kind})
 
 
 async def health(_):
@@ -501,6 +625,18 @@ def build_app(bot=None) -> web.Application:
     app.router.add_get("/app", page)  # the Android / iOS shell opens this
     app.router.add_get("/health", health)
     app.router.add_get("/privacy", privacy)
+    for path in FILES:
+        app.router.add_get(path, static_file)
+    app.router.add_post("/auth/signup", auth_signup)
+    app.router.add_post("/auth/signin", auth_signin)
+    app.router.add_post("/auth/reset", auth_reset)
+    app.router.add_get("/auth/invite", auth_invite)
+    for path in FILES:
+        app.router.add_get(path, static_file)
+    app.router.add_post("/auth/signup", auth_signup)
+    app.router.add_post("/auth/signin", auth_signin)
+    app.router.add_post("/auth/reset", auth_reset)
+    app.router.add_get("/auth/invite", auth_invite)
     app.router.add_post("/auth/start", auth_start)
     app.router.add_get("/auth/poll", auth_poll)
     app.router.add_post("/auth/logout", auth_logout)
@@ -516,6 +652,10 @@ def build_app(bot=None) -> web.Application:
     app.router.add_post("/api/avatar", avatar)
     app.router.add_post("/api/import", import_calendar)
     app.router.add_post("/api/push", push_register)
+    app.router.add_post("/api/push/web", web_push)
+    app.router.add_post("/api/push/web/off", web_push_off)
+    app.router.add_post("/api/join", join)
+    app.router.add_post("/api/account/login", account_login)
     app.router.add_post("/api/account/delete", account_delete)
     app.router.add_get("/api/chat", chat_get)
     app.router.add_post("/api/chat", chat_post)

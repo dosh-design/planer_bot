@@ -5,7 +5,17 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="color-scheme" content="light">
 <title>Договорились</title>
-<script src="https://telegram.org/js/telegram-web-app.js"></script>
+<meta name="theme-color" content="#FFF8F0">
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="apple-touch-icon" href="/icon-180.png">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Договорились">
+<script>
+// Telegram's script is loaded only inside Telegram: where its site is slow or blocked, it would hold up the whole app.
+if (location.pathname === "/tg" || location.hash.includes("tgWebApp"))
+  document.write('<script src="https://telegram.org/js/telegram-web-app.js"><\/script>');
+</script>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Nunito:wght@500;600;700;800&display=swap" rel="stylesheet">
 <style>
@@ -526,7 +536,7 @@ main{animation:in var(--base) var(--ease)}
     <input id="input" placeholder="Добавить дело или покупку…" autocomplete="off" enterkeyhint="send" maxlength="500">
     <button class="add" id="add" aria-label="Добавить"><svg class="ic"><use href="#i-plus"/></svg><span class="spin" aria-hidden="true"></span></button>
   </form>
-  <p class="hint">Можно голосом: отправьте голосовое боту в чат.</p>
+  <p class="hint" id="voice-hint">Можно голосом: отправьте голосовое боту в чат.</p>
 </div>
 <nav class="tabs" id="tabs" role="tablist" hidden>
   <button role="tab" data-tab="home" aria-selected="true"><svg class="ic"><use href="#i-home"/></svg>Главная</button>
@@ -539,6 +549,7 @@ main{animation:in var(--base) var(--ease)}
 </div>
 <div class="sheet" id="sheet" aria-hidden="true"><div role="dialog" aria-modal="true"><div class="grab"></div><div id="sheet-body"></div></div></div>
 <div class="toast" id="toast" role="status"></div>
+<script src="/account.js"></script>
 <script>
 const tg = window.Telegram && Telegram.WebApp;
 const initData = tg ? tg.initData : "";
@@ -704,18 +715,9 @@ function showFatal(e){
       : stateHtml("i-alert", "Не удалось загрузить планер", esc(e.message) + " Если повторится, напишите боту /help.", retry, true);
 }
 
-// ---------- sign-in outside Telegram (the Android / iOS app, a plain browser) ----------
+// ---------- sign-in through the bot; the login form itself is showLogin() in account.js ----------
 // The same Telegram account: the bot confirms who it is, so the couple, the tasks and the chat are all already there.
 let loginTimer = null;
-function showLogin(){
-  clearInterval(loginTimer);
-  $("hello").textContent = "Договорились"; $("date").textContent = "Меньше суеты. Больше времени вместе.";
-  $("pair").innerHTML = ""; $("summary").innerHTML = ""; $("invite").innerHTML = "";
-  $("tabs").hidden = true; $("composer").hidden = true;
-  $("list").innerHTML = stateHtml("i-lock", "Вход через Telegram",
-    "Нажмите кнопку: откроется наш бот, в нём нажмите «Запустить», потом «Да, это я» и возвращайтесь. Все ваши дела, покупки и пара уже будут здесь.",
-    `<button class="btn" data-login="1">Войти через Telegram</button>`);
-}
 async function startLogin(){
   let r;
   try { r = await (await fetch("/auth/start", {method:"POST"})).json(); }
@@ -770,7 +772,7 @@ function header(){
 
   $("summary").innerHTML = "";
   // Inviting is offered, never required: personal plans work without a partner.
-  $("invite").innerHTML = (!p && S.invite) ? `<div class="invite"><p><b>Планировать вдвоём</b>Позови партнёра: будете видеть общие дела и напоминать друг другу. Ссылка одноразовая, действует 48 часов.</p><button class="btn ghost" data-share="1">Пригласить</button></div>` : "";
+  $("invite").innerHTML = appCard() + ((!p && (S.invite || S.invite_code)) ? `<div class="invite"><p><b>Планировать вдвоём</b>Позови партнёра: будете видеть общие дела и напоминать друг другу. Ссылка одноразовая, действует 48 часов.</p><button class="btn ghost" data-share="1">Пригласить</button></div>` : "");
 }
 
 // ---------- card ----------
@@ -1293,11 +1295,10 @@ const DONE_LINES = ["Опа. Человек слова!", "Готово, как 
 document.body.addEventListener("click", async e => {
   if (e.target.closest("[data-retry]")) return load(true);
   if (e.target.closest("[data-login]")) return startLogin();
+  if (appClick(e)) return;
   if (e.target.closest("[data-close-app]")) return tg && tg.close();
   if (e.target.closest("[data-share]")) {
-    if (!S || !S.invite) return toast("Ссылка пока не готова, обновите планер.", "bad");
-    const url = "https://t.me/share/url?url=" + encodeURIComponent(S.invite) + "&text=" + encodeURIComponent("Давай вести наш семейный планер");
-    return tg && initData ? tg.openTelegramLink(url) : window.open(url);
+    return shareInvite();
   }
   if (e.target.closest("[data-myphoto]")) return photoSheet();
   if (e.target.closest("[data-chat]")) return showChat();
@@ -1410,6 +1411,7 @@ function photoSheet(){
     <label class="opt" for="photo-file">${icon("i-user")}<span>${me.avatar ? "Поменять фото" : "Выбрать фото"}</span></label>
     <input type="file" id="photo-file" accept="image/*" hidden>
     ${me.avatar ? `<button class="opt danger" data-nophoto="1">${icon("i-trash")}<span>Убрать фото</span></button>` : ""}
+    ${appOptions()}
     ${!initData && store.get("token") ? `<button class="opt" data-logout="1">${icon("i-left")}<span>Выйти из аккаунта на этом телефоне</span></button>` : ""}
     <button class="opt" data-myseason="1">${icon("i-trophy")}<span>Наш сезон и ачивки</span></button>
     <a class="opt" href="/privacy" target="_blank" rel="noopener">${icon("i-lock")}<span>Политика конфиденциальности</span></a>
@@ -1427,6 +1429,7 @@ function photoSheet(){
   $("sheet").onclick = async e => {
     const b = e.target.closest("button");
     if (e.target === $("sheet") || (b && b.dataset.close)) return closeSheet();
+    if (b && b.dataset.app) return appOption(b.dataset.app);
     if (b && b.dataset.myseason) { closeSheet(); return showSeason(); }
     if (b && b.dataset.delaccount) {
       // Twice, like deleting a stage: the first tap only explains what goes.
@@ -1441,7 +1444,7 @@ function photoSheet(){
     }
     if (b && b.dataset.logout) {
       try { await fetch("/auth/logout", {method:"POST", headers:{"Content-Type":"application/json", "Authorization": "Bearer " + store.get("token")},
-                                         body: JSON.stringify({push: store.get("push")})}); } catch(err){}
+                                         body: JSON.stringify({push: store.get("push"), web_push: await pushEndpoint()})}); } catch(err){}
       store.set("push", "");
       store.set("token", ""); closeSheet(); S = null; return showLogin();
     }
@@ -1669,7 +1672,7 @@ async function setupPush(){
 // outside Telegram the voice goes through the bot all the same: say where
 if (!initData) document.querySelector(".composer .hint").textContent = "Голосовые можно отправлять Telegram-боту @promise_done_bot.";
 const loadFirst = load;
-load = async first => { await loadFirst(first); if (NATIVE && S && initData === "") setupPush(); };
+load = async first => { await loadFirst(first); if (NATIVE && S && initData === "") setupPush(); if (first && S) appReady(); };
 
 load(true);
 </script>
