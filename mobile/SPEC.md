@@ -15,7 +15,7 @@ Capacitor-обёртка (`ru.dogovorilis.app`) вокруг `/app` на сер�
 
 ## Граница
 
-- Вход только через бота (`/auth/*`, `t.me/<бот>?start=login_<код>`); своих учётных записей нет.
+- Вход такой же, как на сайте: логин и пароль (`webapp/account.js`) или бот (`t.me/<бот>?start=login_<код>`).
 - Ключи подписи и App Store Connect — только в Codemagic; в репозитории их быть не может.
 - Тестовый APK собирает GitHub Actions (`mobile.yml`), релизы — `codemagic.yaml`.
 
