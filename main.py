@@ -1,6 +1,7 @@
 """Entry point: Telegram bot (long polling), the reminder loop and the mini-app web server in one process."""
 import asyncio
 import logging
+import signal
 import time
 
 from aiogram import Bot, Dispatcher
@@ -49,7 +50,7 @@ async def poll(dp: Dispatcher, bot: Bot) -> None:
     """The chat. Without a connection to Telegram the app and its reminders go on, and the bot tries again."""
     while True:
         try:
-            return await dp.start_polling(bot, close_bot_session=False)
+            return await dp.start_polling(bot, close_bot_session=False, handle_signals=False)
         except (TelegramNetworkError, TelegramServerError) as e:
             logging.warning("no connection to Telegram (%s), next try in 30 s", type(e).__name__)
             await asyncio.sleep(30)
@@ -97,9 +98,23 @@ async def main() -> None:
     setup = asyncio.create_task(menu(bot))
     dp = Dispatcher()
     dp.include_router(router)
+    # Our own signals, not aiogram's: a stop must also work while poll() is waiting for Telegram to come back.
+    stop, chat = asyncio.Event(), asyncio.create_task(poll(dp, bot))
+    for sig in (signal.SIGTERM, signal.SIGINT):
+        asyncio.get_running_loop().add_signal_handler(sig, stop.set)
+    stopping = asyncio.create_task(stop.wait())
     try:
-        await poll(dp, bot)
+        await asyncio.wait({chat, stopping}, return_when=asyncio.FIRST_COMPLETED)
+        if chat.done():
+            chat.result()  # a wrong token and the like: stop with the error, as before
+        else:
+            try:
+                await asyncio.wait_for(dp.stop_polling(), 5)  # let the message in hand be answered
+            except (RuntimeError, asyncio.TimeoutError):  # not polling now, or stuck on the network
+                pass
     finally:
+        chat.cancel()
+        stopping.cancel()
         loop.cancel()
         setup.cancel()
         await runner.cleanup()
