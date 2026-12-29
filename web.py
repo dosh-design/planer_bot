@@ -51,7 +51,10 @@ async def auth(request: web.Request, handler):
         if not db.user(uid)["couple_id"]:
             db.couple_code(uid)
         request["uid"] = uid
-    return await handler(request)
+    try:
+        return await handler(request)
+    except OverflowError:  # an id longer than SQLite can hold, in the path or the body: there is no such record
+        return _err("Запись не найдена", 404)
 
 
 def _item(row, today, names: dict | None = None) -> dict:
